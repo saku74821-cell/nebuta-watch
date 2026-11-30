@@ -263,10 +263,10 @@
     "男性専用"
   ],
   "check_interval_sec": 300,
-  "_auto說明": "GitHub 用：日本時間 day_hours_jst 這段時間連續監控，每輪間隔 loop_interval_sec 秒；其他時間每 10 分鐘查一次",
+  "_auto說明": "GitHub 用：全天 24 小時連續監控（day_hours_jst=[0,24]），每輪間隔 loop_interval_sec 秒",
   "day_hours_jst": [
-    9,
-    23
+    0,
+    24
   ],
   "loop_interval_sec": 120,
   "loop_max_minutes": 330,
