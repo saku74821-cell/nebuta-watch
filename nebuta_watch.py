@@ -285,6 +285,10 @@ def search_official(cfg, stay, state):
     return found, {"官網:" + k for k in res}
 
 
+# 搜尋結果容易忽隱忽現的國際網站：同一筆 24 小時內不重複通知
+FLAKY_SOURCES = ("Agoda:", "Booking:", "Airbnb:", "Trip.com:")
+
+
 def health(state, name, ok):
     """記錄每個來源連續失敗幾次（給「監控異常」通知用）。"""
     h = state.setdefault("_health", {})
@@ -295,9 +299,11 @@ def health(state, name, ok):
 
 def health_alerts(cfg, state):
     """某個來源連續失敗太多次（網站改版或擋掉）→ 通知一次；恢復了也通知一次。"""
-    limit = int(cfg.get("health_fail_limit", 15))
+    base = int(cfg.get("health_fail_limit", 15))
+    per = cfg.get("health_fail_limit_per_source") or {}
     bad, back = [], []
     for name, rec in (state.get("_health") or {}).items():
+        limit = int(per.get(name, base))
         if rec["fail"] >= limit and not rec.get("alerted"):
             bad.append(name); rec["alerted"] = True
         elif rec["fail"] == 0 and rec.get("alerted"):
@@ -475,16 +481,28 @@ def check_once(cfg, state, send=True):
             src = k[len(prefix):]
             if ":" in src:  # 官網／Jalan／TSUNAGIYA／Airbnb：只移除這次有成功查到的
                 if src in queried_ok:
+                    if src.startswith(FLAKY_SOURCES):
+                        # 國際網站的搜尋結果常常忽隱忽現：先記下消失時間，短時間內又出現就不重複通知
+                        state.setdefault("_gone", {})[k] = time.time()
                     del state[k]
                 continue
             if rakuten_ok:
                 del state[k]
+        gone = state.setdefault("_gone", {})
+        quiet = float(cfg.get("flaky_renotify_hours", 24)) * 3600
         for no, h in hotels.items():
             key = prefix + no
             if key not in state:
                 state[key] = datetime.now().isoformat(timespec="seconds")
+                t = gone.pop(key, None)
+                if t and time.time() - t < quiet:
+                    log(f"  （{label}）{h['name']} 又出現了，但 {quiet/3600:.0f} 小時內已通知過，不重複通知")
+                    continue
                 new_items.append((label, h))
                 new_keys.append(key)
+        for k, t in list(gone.items()):  # 清掉太舊的紀錄
+            if time.time() - t > quiet:
+                del gone[k]
 
     if new_items and send:
         lines, buttons = [], []

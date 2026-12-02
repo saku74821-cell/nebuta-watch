@@ -331,5 +331,10 @@
       "青森屋",
       "三沢"
     ]
+  },
+  "flaky_renotify_hours": 24,
+  "health_fail_limit_per_source": {
+    "Booking": 30,
+    "Agoda": 30
   }
 }
