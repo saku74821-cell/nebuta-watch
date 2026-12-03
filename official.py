@@ -109,9 +109,11 @@ def tripla_url(hotel, checkin, checkout, people):
 PARALLEL = 4
 
 
-async def _read_page(browser, url, done_js, settle_ms=0):
-    """打開網址，等到 done_js 成立（最多 35 秒），回傳畫面文字。"""
-    page = await browser.new_page(locale="ja-JP", user_agent=UA)
+async def _read_page(browser, url, done_js, settle_ms=0, own_ua=True):
+    """打開網址，等到 done_js 成立（最多 35 秒），回傳畫面文字。
+    own_ua=False：用瀏覽器原本的 User-Agent（有些網站會擋自訂的 UA）。"""
+    page = await (browser.new_page(locale="ja-JP", user_agent=UA) if own_ua
+                  else browser.new_page(locale="ja-JP"))
     try:
         await page.goto(url, timeout=60000)
         try:
@@ -182,8 +184,8 @@ async def _rjp(browser, hotel, checkin, checkout, people, log):
     url = f"{hotel['base'].rstrip('/')}/ja/hotels/{hotel['slug']}/rooms?" + urllib.parse.urlencode(q)
     text = await _read_page(
         browser, url,
-        "document.body.innerText.includes('件数') || "
-        "document.body.innerText.includes('予約できる客室がありません')", 2000)
+        "/件数[:：]\\s*\\d/.test(document.body.innerText) || "
+        "document.body.innerText.includes('予約できる客室がありません')", 2500, own_ua=False)
     if "予約できる客室がありません" in text:
         return {"available": False, "count": 0, "min_total": None, "url": url}
     m = re.search(r"件数[:：]\s*(\d+)", text)
