@@ -241,7 +241,7 @@
   "_booking說明": "Booking.com：搜尋「青森駅」，只會列出那幾天能訂的；離青森駅超過 max_km 公里的會略過。",
   "booking": {
     "enabled": true,
-    "min_interval_min": 60,
+    "min_interval_min": 180,
     "child_age": 9,
     "max_km": 5,
     "queries": [
@@ -334,7 +334,7 @@
   },
   "flaky_renotify_hours": 24,
   "health_fail_limit_per_source": {
-    "Booking": 30,
+    "Booking": 60,
     "Agoda": 30
   }
 }
