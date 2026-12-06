@@ -16,6 +16,7 @@
 import argparse
 import json
 import os
+import re
 import smtplib
 import sys
 import time
@@ -338,11 +339,36 @@ def heartbeat(cfg, state):
         state["_heartbeat_week"] = week
 
 
+def booked_limit(cfg, h, stay):
+    """已經訂好的飯店：換算成這段住宿的「你訂的價格」，降價要比它低才通知。不是已訂的飯店回傳 None。"""
+    from datetime import date
+    for b in cfg.get("booked") or []:
+        if b.get("keyword") and b["keyword"] in h.get("name", ""):
+            n = (date.fromisoformat(stay["checkout"]) - date.fromisoformat(stay["checkin"])).days
+            return int(b["total"] / b.get("nights", 1) * n)
+    return None
+
+
+def item_price(h):
+    """取得這筆空房的價格（日圓，整數）；沒有就回傳 None。"""
+    for k in ("price", "min_total"):
+        if h.get(k):
+            try:
+                return int(h[k])
+            except (TypeError, ValueError):
+                pass
+    m = re.search(r"[¥￥]\s*([\d,]{3,})|([\d,]{4,})\s*円", h.get("name", ""))
+    if m:
+        return int((m.group(1) or m.group(2)).replace(",", ""))
+    return None
+
+
 def _wrap(tag, res, ok, state, prefix):
     """把慢速來源的結果轉成統一格式；查詢成功時，之前有、這次沒出現的都算已確認沒房。"""
     health(state, tag, ok)
     found = {f"{tag}:{i}": {"hotelNo": i, "name": f"【{tag}】{h['name']}", "url": h["url"],
-                            "plans": [], "min_total": None} for i, h in res.items()}
+                            "plans": [], "min_total": None, "price": h.get("price")}
+             for i, h in res.items()}
     queried = set(found)
     if ok:
         queried |= {k[len(prefix):] for k in state if k.startswith(f"{prefix}{tag}:")}
@@ -441,6 +467,7 @@ def check_knt(cfg, state):
 def check_once(cfg, state, send=True):
     """查所有日期組合；回傳新出現的空房清單，並更新 state。"""
     new_items, new_keys = [], []
+    drop_items = []
     due = {}
     for name, dflt in (("jalan", 20), ("rakuten_web", 20), ("jtb", 30), ("knt_yado", 30), ("nta", 30), ("trip", 30), ("airhost", 30), ("airbnb", 60), ("agoda", 60), ("booking", 60), ("knt", 360)):
         if slow_due(cfg, state, name, dflt):
@@ -490,8 +517,26 @@ def check_once(cfg, state, send=True):
                 del state[k]
         gone = state.setdefault("_gone", {})
         quiet = float(cfg.get("flaky_renotify_hours", 24)) * 3600
+        prices = state.setdefault("_price", {})
+        drop_pct = float(cfg.get("price_drop_min_pct", 2)) / 100
         for no, h in hotels.items():
             key = prefix + no
+            p = item_price(h)
+            if key in state and p:
+                # 跟「基準價」比：漲價就把基準拉高；降超過門檻才通知，通知後基準改成新價格
+                base = prices.get(key)
+                if not base or p > base:
+                    prices[key] = p
+                elif (base - p) >= max(1000, base * drop_pct):
+                    prices[key] = p
+                    bk = booked_limit(cfg, h, stay)
+                    if bk and p >= bk:
+                        log(f"  （{label}）{h['name']} 降到 {p}，但沒有比你訂的 {bk} 便宜，不通知")
+                    else:
+                        drop_items.append((label, dict(h, _booked=bk), base, p, key))
+                continue
+            if p:
+                prices[key] = p
             if key not in state:
                 state[key] = datetime.now().isoformat(timespec="seconds")
                 t = gone.pop(key, None)
@@ -512,6 +557,8 @@ def check_once(cfg, state, send=True):
             block = [f"【{label}】{h['name']}"]
             if h.get("min_total"):
                 block.append(f"  最低 {fmt_yen(h['min_total'])}（第一晚・一間）")
+            elif h.get("price"):
+                block.append(f"  最低 {fmt_yen(h['price'])}（整段住宿合計）")
             if h["plans"]:
                 p = h["plans"][0]
                 block.append(f"  {p['room']}｜{p['plan'][:40]}")
@@ -535,6 +582,26 @@ def check_once(cfg, state, send=True):
             for k in new_keys:
                 state.pop(k, None)
             log(f"⚠️ 通知送不出去，{len(new_items)} 筆空房下一輪會再通知一次")
+    if drop_items and send:
+        lines, buttons = [], []
+        for label, h, old_p, p, _k in drop_items:
+            block = [f"【{label}】{h['name']}",
+                     f"  {fmt_yen(old_p)} → {fmt_yen(p)}（便宜 {fmt_yen(old_p - p)}）"
+                     + (f"\n  比你訂的 {fmt_yen(h['_booked'])} 便宜 {fmt_yen(h['_booked'] - p)}"
+                        if h.get("_booked") else ""),
+                     f"  {h['url']}", ""]
+            if len("\n".join(lines + block).encode("utf-8")) > 3300:
+                break
+            lines += block
+            if len(buttons) < 3:
+                buttons.append((h["name"], h["url"]))
+            log(f"  降價【{label}】{h['name']} {old_p} → {p}")
+        lines.append("已經訂了的話，可以看看能不能取消重訂比較便宜的。")
+        if not notify(cfg, f"💰 睡魔祭住宿降價了！{len(drop_items)} 筆", lines,
+                      click_url=drop_items[0][1]["url"], buttons=buttons, priority=4,
+                      tags=["moneybag"]):
+            for label, h, old_p, p, k in drop_items:  # 沒送出去：恢復舊價格，下一輪再試
+                state["_price"][k] = old_p
     if send:
         health_alerts(cfg, state)
         heartbeat(cfg, state)

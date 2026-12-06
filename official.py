@@ -688,7 +688,14 @@ def check_rakuten_web(rcfg, checkin, checkout, adults, upper, lower, log):
                 links = await page.eval_on_selector_all(
                     "a[href*='travel.rakuten.co.jp/HOTEL/']",
                     "els=>els.map(e=>[e.innerText.trim(),e.href])")
+                totals = await page.eval_on_selector_all(
+                    "input[id^='total-']", "els=>els.map(e=>[e.id,e.value])")
                 await page.close()
+                low = {}
+                for tid, v in totals:
+                    mm = re.match(r"total-(\d+)-", tid)
+                    if mm and v and v.isdigit() and int(v) > 0:
+                        low[mm.group(1)] = min(int(v), low.get(mm.group(1), 10 ** 9))
             except Exception as e:
                 log(f"⚠️ 樂天網站（{area['name']}）查詢失敗：{e}")
                 ok = False
@@ -704,7 +711,7 @@ def check_rakuten_web(rcfg, checkin, checkout, adults, upper, lower, log):
                 if any(k in name for k in exclude):
                     continue
                 found[m.group(1)] = {
-                    "name": name,
+                    "name": name, "price": low.get(m.group(1)),
                     "url": f"https://hotel.travel.rakuten.co.jp/hotelinfo/plan/{m.group(1)}?" +
                            urllib.parse.urlencode(dq)}
             await asyncio.sleep(2)
