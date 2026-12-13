@@ -270,10 +270,13 @@ def search_official(cfg, stay, state):
     hotels = cfg.get("official_hotels") or []
     if not hotels:
         return {}, set()
+    official.MAINT.clear()
     res = official.check_all(hotels, stay["checkin"], stay["checkout"],
                              guests_total(cfg), log)
     got = {r["name"] for r in res.values()}
     for h in hotels:
+        if h["name"] in official.MAINT:
+            continue  # 官網維修中：不算成功也不算失敗
         health(state, "官網・" + h["name"], h["name"] in got)
     found = {}
     for k, r in res.items():

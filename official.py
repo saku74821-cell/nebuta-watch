@@ -79,7 +79,11 @@ def check_pro489(hotel, checkin, checkout, people, log):
             dd = d1 + _td(days=i)
             prices.append(data[dd.strftime("%Y%m")][str(dd.day)].get("price"))
     except Exception as e:
-        log(f"⚠️ {hotel['name']} 官網查詢失敗：{e}")
+        if "503" in str(e):
+            MAINT.add(hotel["name"])
+            log(f"🛠 {hotel['name']} 官網維修中，這次略過（不算失敗）")
+        else:
+            log(f"⚠️ {hotel['name']} 官網查詢失敗：{e}")
         return None
     ok = all(p is not None for p in prices)
     page = (f"https://www.489pro-x.com/ja/s/{slug}/search/?" +
@@ -109,7 +113,21 @@ def tripla_url(hotel, checkin, checkout, people):
 PARALLEL = 4
 
 
-async def _read_page(browser, url, done_js, settle_ms=0, own_ua=True):
+# 這一輪「網站在維修中」的飯店名稱：維修不算查詢失敗，不發「查不到」警告
+MAINT = set()
+MAINT_WORDS = ("メンテナンス", "maintenance", "Maintenance")
+
+
+def _maint(hotel, text, page_url, log):
+    """判斷是不是維修頁（tripla 會跳到 /503，ドーミーイン跳到 /mente）。"""
+    if "/503" in page_url or "/mente" in page_url or any(w in text[:3000] for w in MAINT_WORDS):
+        MAINT.add(hotel["name"])
+        log(f"🛠 {hotel['name']} 官網維修中，這次略過（不算失敗）")
+        return True
+    return False
+
+
+async def _read_page(browser, url, done_js, settle_ms=0, own_ua=True, hotel=None, log=None):
     """打開網址，等到 done_js 成立（最多 35 秒），回傳畫面文字。
     own_ua=False：用瀏覽器原本的 User-Agent（有些網站會擋自訂的 UA）。"""
     page = await (browser.new_page(locale="ja-JP", user_agent=UA) if own_ua
@@ -122,7 +140,10 @@ async def _read_page(browser, url, done_js, settle_ms=0, own_ua=True):
             pass
         if settle_ms:
             await page.wait_for_timeout(settle_ms)
-        return await page.inner_text("body")
+        text = await page.inner_text("body")
+        if hotel and _maint(hotel, text, page.url, log or print):
+            return ""
+        return text
     finally:
         await page.close()
 
@@ -146,8 +167,13 @@ async def _tripla(browser, hotel, checkin, checkout, people, log):
                     break
             else:
                 none_since = None
+            if "/503" in page.url:
+                break
+        final_url = page.url
     finally:
         await page.close()
+    if _maint(hotel, text, final_url, log):
+        return None
     m = re.search(r"検索結果[:：]\s*(\d+)", text)
     if m:
         n = int(m.group(1))
@@ -168,7 +194,10 @@ async def _dormy(browser, hotel, checkin, checkout, people, log):
          ("number_of_adults[]", people)]
     url = "https://dormy-hotels.com/reserve/search-plan?" + urllib.parse.urlencode(q)
     text = await _read_page(browser, url,
-                            "document.body.innerText.includes('条件にあったプラン')", 3000)
+                            "document.body.innerText.includes('条件にあったプラン')", 3000,
+                            hotel=hotel, log=log)
+    if hotel["name"] in MAINT:
+        return None
     if "条件にあったプラン" not in text:
         log(f"⚠️ {hotel['name']} 官網畫面看不懂（可能改版了），這次略過")
         return None
@@ -185,7 +214,10 @@ async def _rjp(browser, hotel, checkin, checkout, people, log):
     text = await _read_page(
         browser, url,
         "/件数[:：]\\s*\\d/.test(document.body.innerText) || "
-        "document.body.innerText.includes('予約できる客室がありません')", 2500, own_ua=False)
+        "document.body.innerText.includes('予約できる客室がありません')", 2500, own_ua=False,
+        hotel=hotel, log=log)
+    if hotel["name"] in MAINT:
+        return None
     if "予約できる客室がありません" in text:
         return {"available": False, "count": 0, "min_total": None, "url": url}
     m = re.search(r"件数[:：]\s*(\d+)", text)
@@ -206,7 +238,9 @@ async def _ban489(browser, hotel, checkin, checkout, people, log):
     text = await _read_page(
         browser, url,
         "/\\d+件中/.test(document.body.innerText) || "
-        "document.body.innerText.includes('プランがございません')", 2000)
+        "document.body.innerText.includes('プランがございません')", 2000, hotel=hotel, log=log)
+    if hotel["name"] in MAINT:
+        return None
     if "プランがございません" in text:
         return {"available": False, "count": 0, "min_total": None, "url": url}
     m = re.search(r"(\d+)件中", text)
