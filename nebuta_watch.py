@@ -522,6 +522,8 @@ def check_once(cfg, state, send=True):
         for no, h in hotels.items():
             key = prefix + no
             p = item_price(h)
+            if no.startswith(tuple(cfg.get("price_drop_exclude") or [])):
+                p = None  # 這個網站的價格常常忽高忽低（例如有時顯示 1 晚、有時 2 晚），不比價
             if key in state and p:
                 # 跟「基準價」比：漲價就把基準拉高；降超過門檻才通知，通知後基準改成新價格
                 base = prices.get(key)
