@@ -26,6 +26,18 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
 
 
 # ---------------------------------------------------------------- 東横INN
+def _toyoko_in_maintenance():
+    """東横INN 官網維修時，首頁會被導到 maintenance 頁面。"""
+    try:
+        req = urllib.request.Request("https://www.toyoko-inn.com/", headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return "maintenance" in r.geturl().lower()
+    except urllib.error.HTTPError as e:  # 維修頁本身會回 404，但網址含 maintenance
+        return "maintenance" in (e.geturl() or "").lower()
+    except Exception:
+        return False
+
+
 def check_toyoko(hotel, checkin, checkout, people, log):
     code = hotel["code"]
     inp = {"0": {
@@ -47,7 +59,11 @@ def check_toyoko(hotel, checkin, checkout, people, log):
             data = json.load(r)
         info = data[0]["result"]["data"]["json"]["prices"][code]
     except Exception as e:
-        log(f"⚠️ 東横INN 官網查詢失敗：{e}")
+        if _toyoko_in_maintenance():
+            MAINT.add(hotel.get("name", "東横INN"))
+            log(f"🛠 {hotel.get('name', '東横INN')} 官網維修中，這次略過（不算失敗）")
+        else:
+            log(f"⚠️ 東横INN 官網查詢失敗：{e}")
         return None
     ok = bool(info.get("existEnoughVacantRooms")) and not info.get("isUnderMaintenance")
     page = (f"https://www.toyoko-inn.com/search/detail/{code}/"
